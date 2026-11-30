@@ -77,6 +77,9 @@ This is the inference-only release.
 * **Long videos**: [`examples/infer_long_video.py`](#4-long-video-r91b) runs
   the dynamic model on videos of any length (overlapping 24-frame windows,
   stitched into one sequence) and writes a `.rrd` plus a `geometry.npz`.
+* **Video rendering (coming soon)**: turning World Tracing geometry into
+  videos from new viewpoints, as in our new demo film.  Code and paper are
+  coming soon.
 * **Reproduce**: `python examples/check_reproduction.py` (dynamic) and
   `--config r107` (object) compare your install against our reference outputs.
 
