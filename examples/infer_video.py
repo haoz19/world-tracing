@@ -7,34 +7,30 @@ Usage
 
     # default: 4-seed sweep (seeds 42,43,44,45), spread along +X in one .rrd
     python examples/infer_video.py \
-        --image_dir examples/test_images/dynamic/davis__camel/ \
-        --ckpt     hf://haoz19/dynamic-model-16frame \
-        --config   r76 \
-        --out      /tmp/wt_video.rrd
+        --image_dir path/to/24_rgba_frames/ \
+        --ckpt      r91b \
+        --out       /tmp/wt_video.rrd
 
-    # single deterministic seed (fastest path)
+    # single deterministic seed (fastest path), also saving the geometry
     python examples/infer_video.py \
-        --image_dir examples/test_images/dynamic/davis__camel/ \
-        --ckpt     hf://haoz19/dynamic-model-16frame \
-        --config   r76 \
-        --seed     7 \
-        --out      /tmp/wt_video.rrd
+        --image_dir path/to/24_rgba_frames/ \
+        --ckpt      r91b \
+        --seed      7 \
+        --out       /tmp/wt_video.rrd \
+        --npz       /tmp/wt_video_geometry.npz
 
-Hand-picked 16-frame dynamic clips live under
-``examples/test_images/dynamic/`` -- see ``examples/test_images/README.md``.
-
-``frame_indices`` is optional; without it all frames in the directory are
-loaded in sorted order.  The model was trained on 16-frame RGBA clips, so
-for a longer sequence pick 16 frames (e.g. every 2nd of the first 31) and
-supply accurate alpha masks.
+The model denoises one clip of ``clip_length`` frames jointly: 24 for the
+default ``r91b`` config, 16 for the previous ``r76`` (``--config r76 --ckpt
+r76``; the 16-frame clips under ``examples/test_images/dynamic/`` were made
+for it).  ``frame_indices`` is optional; without it all frames in the
+directory are loaded in sorted order.  For a longer video use
+``examples/infer_long_video.py``, which stitches overlapping windows.
+Supply RGBA frames with accurate alpha masks.
 
 The output ``.rrd`` uses the ``frame`` timeline (one entry per loaded
 frame), so scrubbing through it animates the predicted point cloud over
-time.  Open with ``rerun /tmp/wt_video.rrd``.
-
-This entry point only makes sense with the ``r76`` config (which has the
-temporal-attention blocks); ``r75b`` / ``r69l`` are still accepted but
-behave identically to running ``infer_rgba.py`` once per frame.
+time.  Open with ``rerun /tmp/wt_video.rrd``.  ``--npz`` saves the first
+seed's raw prediction (keys as in ``infer_long_video.py``).
 """
 
 from __future__ import annotations
@@ -47,18 +43,17 @@ import torch
 from PIL import Image
 
 from wt import inference_video_diffusion, solve_intrinsics_from_xyz
-from wt.checkpoint import build_model_and_load_ckpt
-from wt.cli import add_common_args, parse_bg_color, resolve_seeds
+from wt.checkpoint import DEFAULT_CONFIGS, build_model_and_load_ckpt
+from wt.cli import add_common_args, resolve_bg_color, resolve_seeds
 from wt.data import load_video_clip, preprocess_clip_for_model
 from wt.inference import _bypass_activation_checkpointing
+from wt.long_video import fit_intrinsics
 from wt.viz import (
     init_recording_video,
     log_video_clip_prediction,
     log_video_multiseed_prediction,
     save_rrd,
 )
-
-TRAIN_CLIP_LENGTH = 16
 
 
 def _parse_frame_indices(raw: str | None) -> list[int] | None:
@@ -86,13 +81,10 @@ def main():
             "use as the clip (e.g. '0,2,4,6').  Default: every frame."
         ),
     )
-    add_common_args(p, default_out="infer_video.rrd")
+    p.add_argument("--npz", type=Path, default=None, help="Also save the geometry (first seed) here.")
+    p.add_argument("--fps", type=float, default=24.0, help="Frame rate for the saved timestamps.")
+    add_common_args(p, default_out="infer_video.rrd", default_config=DEFAULT_CONFIGS["dynamic"])
     args = p.parse_args()
-    if args.config != "r76":
-        print(
-            f"[wt] WARNING: --config={args.config} does not have temporal "
-            "blocks; r76 is the released video model."
-        )
 
     seeds = resolve_seeds(args)
     if args.layer_timeline:
@@ -108,6 +100,12 @@ def main():
     )
 
     model, cfg = build_model_and_load_ckpt(args.config, args.ckpt, device)
+    clip_length = cfg.get("clip_length")
+    if clip_length is None:
+        print(
+            f"[wt] WARNING: --config={args.config} has no temporal blocks; "
+            f"{DEFAULT_CONFIGS['dynamic']} is the released video model."
+        )
 
     frame_indices = _parse_frame_indices(args.frame_indices)
     frame_names, rgba_list = load_video_clip(
@@ -116,12 +114,13 @@ def main():
         auto_alpha=not args.no_auto_alpha,
     )
     print(f"[wt] loaded {len(rgba_list)} frame(s) from {args.image_dir}")
-    if len(rgba_list) != TRAIN_CLIP_LENGTH:
+    if clip_length is not None and len(rgba_list) != clip_length:
         print(
             f"[wt] WARNING: clip has T={len(rgba_list)} frames but the model "
-            f"was trained on T={TRAIN_CLIP_LENGTH}; results degrade away from "
-            f"it.  Pick {TRAIN_CLIP_LENGTH} frames with --frame_indices, e.g. "
-            f"'{','.join(str(2 * i) for i in range(TRAIN_CLIP_LENGTH))}'."
+            f"was trained on T={clip_length}; results degrade away from it.  "
+            f"Pick {clip_length} frames with --frame_indices, e.g. "
+            f"'{','.join(str(2 * i) for i in range(clip_length))}', or run "
+            "examples/infer_long_video.py on the whole video."
         )
     n_no_alpha = sum(
         Image.open(args.image_dir / name).mode != "RGBA" for name in frame_names
@@ -135,7 +134,7 @@ def main():
             "results."
         )
 
-    bg_color = parse_bg_color(args.bg_color)
+    bg_color = resolve_bg_color(args, cfg)
     rgb_clip, mask_clip, intr_t, rgb_resized = preprocess_clip_for_model(
         rgba_list,
         image_size=cfg["image_size"],
@@ -213,6 +212,22 @@ def main():
     rrd_path = save_rrd(rec, args.out)
     print(f"[wt] wrote {rrd_path}")
     print(f"     view with: rerun {rrd_path}")
+
+    if args.npz is not None:
+        xyz, mask = seeds_xyz[0], seeds_mask[0]
+        K = np.stack([fit_intrinsics(x[0], m[0])[0] for x, m in zip(xyz, mask)])
+        args.npz.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(
+            args.npz,
+            xyz=xyz,
+            mask=mask,
+            rgb=np.stack(rgb_resized),
+            K=K,
+            timestamps=np.arange(len(xyz)) / args.fps,
+            frame_names=np.asarray(frame_names),
+            seed=seeds[0],
+        )
+        print(f"[wt] wrote {args.npz}")
 
 
 if __name__ == "__main__":

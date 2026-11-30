@@ -577,6 +577,7 @@ def inference_video_diffusion(
     depth_only: bool = False,
     invalid_fill_mode: str | None = None,
     noise_time_corr: float = 0.0,
+    initial_noise: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor | None]:
     """r76-style video diffusion (T frames jointly).
 
@@ -588,6 +589,10 @@ def inference_video_diffusion(
     (every pair of frames shares correlation ``rho``, marginals stay N(0, 1)).
     It must match the value the checkpoint was trained with; the released
     ``r76`` / ``r91b`` configs set it.
+
+    ``initial_noise`` (``[B, C, T*L, H, W]``) replaces the random draw, e.g. to
+    give overlapping windows of a long video the same noise per frame (see
+    :func:`wt.long_video.shared_window_noise`).
     """
     del total_elements
     model.eval()
@@ -630,7 +635,14 @@ def inference_video_diffusion(
         valid_mask_flat = gt_mask_clip.bool().reshape(batch_size, -1, 1).float()
         conditioning["valid_mask"] = valid_mask_flat
 
-    if noise_time_corr > 0.0 and num_time > 1:
+    if initial_noise is not None:
+        if tuple(initial_noise.shape) != (batch_size, nc, TL, height, width):
+            raise ValueError(
+                f"initial_noise must be {(batch_size, nc, TL, height, width)}, "
+                f"got {tuple(initial_noise.shape)}"
+            )
+        x_t = initial_noise.to(device=device, dtype=torch.float32)
+    elif noise_time_corr > 0.0 and num_time > 1:
         x_t = time_correlated_noise(batch_size, num_time, num_layers, height, width, nc, noise_time_corr, device)
     else:
         x_t = torch.randn(batch_size, nc, TL, height, width, device=device)
