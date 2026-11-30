@@ -63,12 +63,12 @@ This is the inference-only release.
 
 ## What's new (2026-12)
 
-* **New dynamic model `r91b`** ([`haoz19/dynamic-model-24frame`](https://huggingface.co/haoz19/dynamic-model-24frame)),
+* **New dynamic model `r91b`** ([`haoz19/dynamic-model-v2`](https://huggingface.co/haoz19/dynamic-model-v2)),
   now the default.  Same architecture as `r76`, trained at 504 × 504 on
   24-frame clips (instead of 336 × 336, 16 frames); it produced the dynamic
   results of our new demo.  `r76` is superseded but still works
   (`--config r76 --ckpt r76`).
-* **New object model `r107`** ([`haoz19/object-model-r107`](https://huggingface.co/haoz19/object-model-r107)),
+* **New object model `r107`** ([`haoz19/object-model-v2`](https://huggingface.co/haoz19/object-model-v2)),
   now the default; it produced the object results of our new demo.  Same
   architecture as `r75b`, trained on objects and scenes together.  It
   predicts relative-scale XYZ and samples on a shifted step grid with objects
@@ -102,11 +102,11 @@ The released checkpoints are hosted on **Hugging Face Hub**:
 
 | config name | task | image size | params | Hugging Face repo |
 | --- | --- | --- | --- | --- |
-| `r107` | object (default) | 504 × 504 | 1.7 B | [`haoz19/object-model-r107`](https://huggingface.co/haoz19/object-model-r107) (new 2026-12) |
+| `r107` | object (default) | 504 × 504 | 1.7 B | [`haoz19/object-model-v2`](https://huggingface.co/haoz19/object-model-v2) (new 2026-12) |
 | `r75b` | object (previous) | 504 × 504 | 1.7 B | [`haoz19/object-model-6layer`](https://huggingface.co/haoz19/object-model-6layer) (updated 2026-09-23) |
 | `r69l` | scene (default) | 840 × 840 | 1.5 B | [`haoz19/scene-model-6layer-840`](https://huggingface.co/haoz19/scene-model-6layer-840) |
 | `r69e` | scene (paper WT-S, Table 2) | 504 × 504 | 1.5 B | [`haoz19/scene-model-6layer`](https://huggingface.co/haoz19/scene-model-6layer) (updated 2026-10-30) |
-| `r91b` | dynamic object (24 frames, default) | 504 × 504 | 2.1 B | [`haoz19/dynamic-model-24frame`](https://huggingface.co/haoz19/dynamic-model-24frame) (new 2026-12) |
+| `r91b` | dynamic object (24 frames, default) | 504 × 504 | 2.1 B | [`haoz19/dynamic-model-v2`](https://huggingface.co/haoz19/dynamic-model-v2) (new 2026-12) |
 | `r76`  | dynamic object (16 frames; superseded by `r91b`) | 336 × 336 | 2.1 B | [`haoz19/dynamic-model-16frame`](https://huggingface.co/haoz19/dynamic-model-16frame) (updated 2026-09-23) |
 
 > **Scene model — `r69l` (840 × 840).** The released scene model is the
@@ -213,7 +213,7 @@ the pipeline) before feeding the result into `infer_scene.py`.
 
 ```bash
 # 24 RGBA frames of DAVIS camel (frames 0, 2, ..., 46), from the reproduction set
-huggingface-cli download haoz19/dynamic-model-24frame \
+huggingface-cli download haoz19/dynamic-model-v2 \
     --include "reproduce/davis/camel/frames/*" --local-dir /tmp/wt_ref
 python examples/infer_video.py \
     --image_dir /tmp/wt_ref/reproduce/davis/camel/frames \
@@ -252,8 +252,8 @@ python examples/check_reproduction.py --config r107    # object model
 It downloads reference inputs prepared exactly like ours (five DAVIS clips
 with ground-truth masks, or five object images) together with our outputs
 for them (from the `reproduce/` folder of
-[`haoz19/dynamic-model-24frame`](https://huggingface.co/haoz19/dynamic-model-24frame/tree/main/reproduce/davis)
-or [`haoz19/object-model-r107`](https://huggingface.co/haoz19/object-model-r107/tree/main/reproduce/objects)),
+[`haoz19/dynamic-model-v2`](https://huggingface.co/haoz19/dynamic-model-v2/tree/main/reproduce/davis)
+or [`haoz19/object-model-v2`](https://huggingface.co/haoz19/object-model-v2/tree/main/reproduce/objects)),
 runs them through your install with seeds 42-45 and prints the per-sample
 depth difference with a PASS / FAIL verdict (`--seeds 42` for a quick
 check; `--config r76` checks the previous dynamic model).

@@ -66,8 +66,8 @@ HF_REPOS = {
     # Superseded by r91b (2026-12); kept so older commands still resolve.
     "r76":  "haoz19/dynamic-model-16frame",
     # 2026-12 release.  Repository names are set only here.
-    "r91b": "haoz19/dynamic-model-24frame",
-    "r107": "haoz19/object-model-r107",
+    "r91b": "haoz19/dynamic-model-v2",
+    "r107": "haoz19/object-model-v2",
 }
 """Map model config name → public Hugging Face repository.
 
