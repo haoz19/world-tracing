@@ -1,21 +1,27 @@
-"""Check that your install reproduces our reference outputs of the dynamic model.
+"""Check that your install reproduces our reference outputs of a released model.
 
-Downloads a few DAVIS clips -- 16 RGBA frames each (every 2nd frame, DAVIS
-ground-truth masks as alpha), i.e. exactly the inputs behind our DAVIS
-results -- together with the depth maps we obtained for them with the released
-``r76`` checkpoint, runs the same clips through your install and reports how
-far your depth maps are from ours.
+Downloads reference inputs together with the depth maps we obtained for them
+with the released checkpoint, runs the same inputs through your install and
+reports how far your depth maps are from ours:
+
+* ``--config r91b`` (default): five DAVIS clips, 24 RGBA frames each (every
+  2nd frame, DAVIS ground-truth masks as alpha);
+* ``--config r76``: the same clips with 16 frames (the previous dynamic model);
+* ``--config r107``: five object images from ``examples/test_images/object``.
 
 Usage
 -----
 
 .. code-block:: bash
 
-    # all reference clips x 4 seeds (~35 s per clip and seed on an H100)
+    # all reference clips x 4 seeds (~1.5 min per clip and seed on an H100)
     python examples/check_reproduction.py
 
     # quick check: one seed per clip
     python examples/check_reproduction.py --seeds 42
+
+    # the object model (a few seconds per image)
+    python examples/check_reproduction.py --config r107
 
 How to read the result: the same code and weights reproduce the reference up
 to GPU floating-point noise (well below ``PASS_REL_DIFF``).  Anything that
@@ -37,40 +43,57 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from wt import inference_video_diffusion
-from wt.checkpoint import build_model_and_load_ckpt
-from wt.data import load_video_clip, preprocess_clip_for_model
+from wt import inference_diffusion, inference_video_diffusion
+from wt.checkpoint import HF_REPOS, build_model_and_load_ckpt
+from wt.data import (
+    load_rgba_image,
+    load_video_clip,
+    preprocess_clip_for_model,
+    preprocess_rgba_for_model,
+)
 from wt.inference import _bypass_activation_checkpointing
 
-REF_REPO = "haoz19/dynamic-model-16frame"
-REF_SUBDIR = "reproduce/davis"
-BG_COLOR = (128, 128, 128)
+REF_SUBDIR = {"r91b": "reproduce/davis", "r76": "reproduce/davis", "r107": "reproduce/objects"}
 PASS_REL_DIFF = 0.01
 
 
-def fetch_reference(ref: str | None) -> Path:
+def fetch_reference(config: str, ref: str | None) -> Path:
     if ref is not None:
         return Path(ref)
     from huggingface_hub import snapshot_download
 
-    root = snapshot_download(REF_REPO, allow_patterns=[f"{REF_SUBDIR}/*"])
-    return Path(root) / REF_SUBDIR
+    subdir = REF_SUBDIR[config]
+    root = snapshot_download(HF_REPOS[config], allow_patterns=[f"{subdir}/*"])
+    return Path(root) / subdir
 
 
 @torch.no_grad()
-def predict(model, cfg: dict, frames_dir: Path, seeds: list[int], device: torch.device):
-    """Run one clip like ``examples/infer_video.py`` with its default flags.
+def predict(model, cfg: dict, sample_dir: Path, seeds: list[int], device: torch.device):
+    """Run one reference sample like ``examples/infer_video.py`` (``frames/``)
+    or ``examples/infer_rgba.py`` (``input.png``) with their default flags.
 
     Returns the model-resolution RGB the network saw ``[T, H, W, 3]`` and, per
-    seed, depth ``[S, T, L, H, W]`` (float16, 0 outside the mask) and mask.
+    seed, depth ``[S, T, L, H, W]`` (float16, 0 outside the mask) and mask
+    (``T = 1`` for an image).
     """
-    _, rgba = load_video_clip(frames_dir)
-    rgb, mask, intr, rgb_resized = preprocess_clip_for_model(
-        rgba,
-        image_size=cfg["image_size"],
-        num_layers=cfg["model_kwargs"]["num_layers"],
-        bg_color=BG_COLOR,
-    )
+    bg_color = cfg.get("bg_color", (128, 128, 128))
+    size, layers = cfg["image_size"], cfg["model_kwargs"]["num_layers"]
+    video = cfg.get("clip_length") is not None
+    if video:
+        _, rgba = load_video_clip(sample_dir / "frames")
+        rgb, mask, intr, rgb_resized = preprocess_clip_for_model(
+            rgba, image_size=size, num_layers=layers, bg_color=bg_color
+        )
+        run = inference_video_diffusion
+        inputs = dict(gt_mask_clip=mask.to(device))
+    else:
+        rgba = load_rgba_image(sample_dir / "input.png")
+        rgb, mask, intr = preprocess_rgba_for_model(
+            rgba, image_size=size, num_layers=layers, bg_color=bg_color
+        )
+        rgb_resized = [(rgb[0].permute(1, 2, 0).numpy() * 255.0).round().astype(np.uint8)]
+        run = inference_diffusion
+        inputs = dict(gt_mask=mask.to(device))
     depths, masks = [], []
     for seed in seeds:
         torch.manual_seed(seed)
@@ -79,17 +102,17 @@ def predict(model, cfg: dict, frames_dir: Path, seeds: list[int], device: torch.
             torch.autocast(device_type="cuda", dtype=torch.bfloat16),
             _bypass_activation_checkpointing(model),
         ):
-            xyz, m, _ = inference_video_diffusion(
+            xyz, m, _ = run(
                 model,
                 rgb.to(device),
-                gt_mask_clip=mask.to(device),
                 use_gt_mask=True,
                 intrinsics=intr.to(device),
                 invalid_fill_mode="noise",
+                **inputs,
                 **cfg["inference_kwargs"],
             )
-        m = m[0].cpu().numpy().astype(bool)
-        z = xyz[0, ..., 2].float().cpu().numpy()
+        m = m.cpu().numpy().astype(bool).reshape(-1, *m.shape[-3:])  # [T, L, H, W]
+        z = xyz[..., 2].float().cpu().numpy().reshape(m.shape)
         depths.append(np.where(m, z, 0.0).astype(np.float16))
         masks.append(m)
     return np.stack(rgb_resized), np.stack(depths), np.stack(masks)
@@ -131,9 +154,10 @@ def environment() -> dict:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--ckpt", default="r76", help="Checkpoint (default: released r76 from HF).")
+    p.add_argument("--config", choices=sorted(REF_SUBDIR), default="r91b", help="Model to check.")
+    p.add_argument("--ckpt", default=None, help="Checkpoint (default: the released weights from HF).")
     p.add_argument("--ref", default=None, help="Local reference dir (default: download from HF).")
-    p.add_argument("--clips", default=None, help="Comma-separated clip names (default: all).")
+    p.add_argument("--clips", default=None, help="Comma-separated sample names (default: all).")
     p.add_argument(
         "--seeds", default=None, help="Comma-separated seeds (default: all reference seeds)."
     )
@@ -146,28 +170,30 @@ def main():
         )
     device = torch.device("cuda")
 
-    ref_root = fetch_reference(args.ref)
+    ref_root = fetch_reference(args.config, args.ref)
     manifest = json.loads((ref_root / "manifest.json").read_text())
-    clips = args.clips.split(",") if args.clips else manifest["clips"]
+    clips = args.clips.split(",") if args.clips else manifest.get("samples", manifest.get("clips"))
     seeds = [int(s) for s in args.seeds.split(",")] if args.seeds else manifest["seeds"]
     print(f"[wt] reference: {ref_root} (made with {manifest['made_with']})")
 
     env = environment()
     print(f"[wt] environment: {env}")
-    model, cfg = build_model_and_load_ckpt("r76", args.ckpt, device)
+    model, cfg = build_model_and_load_ckpt(args.config, args.ckpt or args.config, device)
     print(f"[wt] inference_kwargs: {cfg['inference_kwargs']}")
-    if cfg["inference_kwargs"].get("noise_time_corr", 0.0) != manifest["noise_time_corr"]:
-        print(
-            "[wt] WARNING: this code samples with noise_time_corr="
-            f"{cfg['inference_kwargs'].get('noise_time_corr', 0.0)}, the reference used "
-            f"{manifest['noise_time_corr']}.  Update the code (git pull)."
-        )
+    expected = manifest.get("inference_kwargs", {"noise_time_corr": manifest.get("noise_time_corr")})
+    for key, value in expected.items():
+        if cfg["inference_kwargs"].get(key, 0.0) != value:
+            print(
+                f"[wt] WARNING: this code samples with {key}="
+                f"{cfg['inference_kwargs'].get(key)}, the reference used {value}.  "
+                "Update the code (git pull)."
+            )
 
     args.out.mkdir(parents=True, exist_ok=True)
     results, ok = [], True
     for clip in clips:
         ref = np.load(ref_root / clip / "reference.npz")
-        rgb, depth, mask = predict(model, cfg, ref_root / clip / "frames", seeds, device)
+        rgb, depth, mask = predict(model, cfg, ref_root / clip, seeds, device)
         np.savez_compressed(
             args.out / f"{clip}.npz", seeds=np.array(seeds), rgb=rgb, depth=depth, mask=mask
         )
