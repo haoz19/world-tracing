@@ -68,7 +68,16 @@ def parse_bg_color(raw: str) -> tuple[int, int, int] | None:
     return tuple(parts)  # type: ignore[return-value]
 
 
-def add_common_args(p: argparse.ArgumentParser, default_out: str) -> None:
+def resolve_bg_color(args: argparse.Namespace, cfg: dict) -> tuple[int, int, int] | None:
+    """``--bg-color`` if given, else the config's training background (gray 128 by default)."""
+    if args.bg_color is not None:
+        return parse_bg_color(args.bg_color)
+    return tuple(cfg.get("bg_color", (128, 128, 128)))
+
+
+def add_common_args(
+    p: argparse.ArgumentParser, default_out: str, default_config: str = "r107"
+) -> None:
     """Register the args that every example shares (ckpt, config, seed, ...)."""
     from wt.checkpoint import CONFIGS
 
@@ -79,15 +88,15 @@ def add_common_args(p: argparse.ArgumentParser, default_out: str) -> None:
         help=(
             "Checkpoint -- one of: a local path to a .pt / .safetensors "
             "file, an HF shorthand ``hf://owner/repo[/file.pt]``, or a "
-            "bare config name (``r75b``, ``r69l``, ``r76``) which "
+            "bare config name (``r107``, ``r69l``, ``r91b``, ...) which "
             "downloads the released weights from Hugging Face Hub."
         ),
     )
     p.add_argument(
         "--config",
         choices=sorted(CONFIGS.keys()),
-        default="r75b",
-        help="Model config to instantiate (default: r75b)",
+        default=default_config,
+        help=f"Model config to instantiate (default: {default_config})",
     )
     p.add_argument(
         "--out",
@@ -151,16 +160,17 @@ def add_common_args(p: argparse.ArgumentParser, default_out: str) -> None:
     p.add_argument(
         "--bg-color",
         type=str,
-        default="128,128,128",
+        default=None,
         help=(
             "RGB triple (0-255) that the input RGB is **alpha-blended** "
             "against before being fed to the model: "
             "``rgb_out = rgb * alpha + bg * (1 - alpha)``.  This preserves "
             "soft cutout edges instead of binary-painting them.  Defaults "
-            "to mid-gray ``128,128,128`` (matches the video-selection run "
-            "preprocessing).  Pass ``none`` to skip the blend and feed the "
-            "raw RGB to the encoder (use this when the input is already "
-            "pre-composited against the desired background)."
+            "to the background the config was trained with: black for "
+            "``r107``, mid-gray ``128,128,128`` otherwise.  Pass ``none`` "
+            "to skip the blend and feed the raw RGB to the encoder (use "
+            "this when the input is already pre-composited against the "
+            "desired background)."
         ),
     )
     p.add_argument(

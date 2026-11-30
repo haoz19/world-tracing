@@ -22,7 +22,7 @@ import math
 import numpy as np
 import torch
 
-from wt.sampling import denoise_geometry
+from wt.sampling import denoise_geometry, denoise_geometry_shifted
 
 # ---------------------------------------------------------------------------
 # Global normalisation constants (computed from 500K samples; see
@@ -229,6 +229,7 @@ def inference_diffusion(
     model_task: str = "joint",
     depth_only: bool = False,
     invalid_fill_mode: str | None = None,
+    time_shift: float = 1.0,
 ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor | None]:
     """Run multilayer-geometry diffusion sampling on a single RGB image.
 
@@ -245,6 +246,9 @@ def inference_diffusion(
         intrinsics: ``[3,3]`` or ``[B,3,3]`` — required for depth mode.
         use_log_depth, xyz_norm_mode, cfm_*, model_task, depth_only,
             predict_color: must match the values used during training.
+        time_shift: step-grid shift of the sampler (see
+            :func:`wt.sampling.denoise_geometry_shifted`); ``1.0`` keeps the
+            plain uniform Euler sampler.  Set by the ``r107`` config.
 
     Returns:
         ``(xyz_pred, mask_pred, rgb_pred)``:
@@ -300,7 +304,12 @@ def inference_diffusion(
         else:
             x_t[:, nc - 1] = 0.5
 
-    pred = denoise_geometry(model, x_t, conditioning, iterations=num_steps)
+    if time_shift != 1.0:
+        pred = denoise_geometry_shifted(
+            model, x_t, conditioning, iterations=num_steps, time_shift=time_shift
+        )
+    else:
+        pred = denoise_geometry(model, x_t, conditioning, iterations=num_steps)
 
     # ---- Mask extraction ----
     if model_task == "mask":
@@ -578,7 +587,7 @@ def inference_video_diffusion(
     ``noise_time_corr`` (rho) draws the initial noise correlated across frames
     (every pair of frames shares correlation ``rho``, marginals stay N(0, 1)).
     It must match the value the checkpoint was trained with; the released
-    ``r76`` config sets it.
+    ``r76`` / ``r91b`` configs set it.
     """
     del total_elements
     model.eval()

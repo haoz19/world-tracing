@@ -1,14 +1,18 @@
 """Checkpoint loading helpers shared by the ``examples/`` scripts.
 
-The release ships three model configs:
+The release ships these model configs (defaults per task in
+:data:`DEFAULT_CONFIGS`):
 
-* ``r75b`` -- :class:`MultilayerXYZModel` for static objects (1.7B params,
-  ``image_size=504``).
-* ``r69e`` -- multilayer-geometry scene model (1.5B params, ``image_size=504``).
+* ``r107`` -- object model (1.7B params, ``image_size=504``, relative-scale
+  ``median_log`` XYZ, shifted sampling grid).  Default object model.
+* ``r75b`` -- previous object model (1.7B params, ``image_size=504``).
 * ``r69l`` -- 840x840 scene model (same 1.5B architecture as ``r69e``,
-  fine-tuned at ``image_size=840``).
-* ``r76``  -- dynamic-object video model with temporal attention (2.1B
-  params, ``image_size=336``).
+  fine-tuned at ``image_size=840``).  Default scene model.
+* ``r69e`` -- multilayer-geometry scene model (1.5B params, ``image_size=504``).
+* ``r91b`` -- dynamic-object video model with temporal attention (2.1B
+  params, ``image_size=504``, 24-frame clips).  Default dynamic model.
+* ``r76``  -- previous dynamic model (2.1B params, ``image_size=336``,
+  16-frame clips).
 
 Each config consists of:
 
@@ -16,7 +20,10 @@ Each config consists of:
 * ``image_size``       -- input resolution the checkpoint was trained at;
 * ``inference_kwargs`` -- defaults passed to
   :func:`wt.inference.inference_diffusion` (or its video / multi-view
-  counterparts).
+  counterparts);
+* ``clip_length``      -- (video configs) number of frames per training clip;
+* ``bg_color``         -- (optional) background RGB the objects were trained
+  on; the examples use it unless ``--bg-color`` is given (default gray 128).
 
 Checkpoint files are hosted on Hugging Face Hub.  ``--ckpt`` accepts either
 a local ``.pt`` path or a Hugging Face shorthand:
@@ -24,8 +31,8 @@ a local ``.pt`` path or a Hugging Face shorthand:
 * ``hf://repo_id``                       (uses ``model.pt`` from that repo)
 * ``hf://repo_id/relative/path.pt``      (explicit file)
 
-You can also pass the bare config name (``r75b`` / ``r69e`` / ``r76``) and we
-will resolve it via :data:`HF_REPOS` below.
+You can also pass the bare config name (``r107`` / ``r69l`` / ``r91b`` / ...)
+and we will resolve it via :data:`HF_REPOS` below.
 """
 
 from __future__ import annotations
@@ -56,7 +63,11 @@ HF_REPOS = {
     # architecture as r69e/r69g, warm-resumed from r69e@504 and fine-tuned
     # at image_size=840 (60x60 patches per layer).
     "r69l": "haoz19/scene-model-6layer-840",
+    # Superseded by r91b (2026-12); kept so older commands still resolve.
     "r76":  "haoz19/dynamic-model-16frame",
+    # 2026-12 release.  Repository names are set only here.
+    "r91b": "haoz19/dynamic-model-24frame",
+    "r107": "haoz19/object-model-r107",
 }
 """Map model config name → public Hugging Face repository.
 
@@ -66,6 +77,9 @@ plain ``torch.save`` of either ``state_dict`` or ``{"model_state_dict":
 """
 
 HF_DEFAULT_FILENAME = "model.pt"
+
+DEFAULT_CONFIGS = {"object": "r107", "scene": "r69l", "dynamic": "r91b"}
+"""Recommended config per task (used as the example scripts' defaults)."""
 
 
 def _resolve_hf_path(path_or_uri: str) -> tuple[str, str] | None:
@@ -256,9 +270,27 @@ CONFIGS = {
             depth_only=True,
         ),
     },
+    "r107": {
+        # r107_split_l0 @ 146k EMA (WT++ unified scene + object training).
+        # Same architecture as r75b; predicts relative-scale median_log XYZ and
+        # samples on a shifted step grid (denser near t=0).  Objects are
+        # composited on black, as in its training renders.
+        "model_kwargs": _R75B_KWARGS,
+        "image_size": 504,
+        "bg_color": (0, 0, 0),
+        "inference_kwargs": dict(
+            num_steps=20,
+            xyz_norm_mode="median_log",
+            output_mode="xyz",
+            model_task="split_token",
+            depth_only=True,
+            time_shift=0.3,
+        ),
+    },
     "r76": {
         "model_kwargs": _R76_KWARGS,
         "image_size": 336,
+        "clip_length": 16,
         "inference_kwargs": dict(
             num_steps=20,
             xyz_norm_mode="zscore",
@@ -267,6 +299,22 @@ CONFIGS = {
             depth_only=True,
             # The current dynamic checkpoint was trained with frame-correlated
             # prior noise; sampling must use the same prior.
+            noise_time_corr=0.5,
+        ),
+    },
+    "r91b": {
+        # r91b_dyn_axial_rho05_T24_504px_from_r91 @ 12k EMA: the r76
+        # architecture (axial temporal blocks) trained at 504 px on 24-frame
+        # clips with frame-correlated prior noise (rho = 0.5).
+        "model_kwargs": _R76_KWARGS,
+        "image_size": 504,
+        "clip_length": 24,
+        "inference_kwargs": dict(
+            num_steps=20,
+            xyz_norm_mode="zscore",
+            output_mode="xyz",
+            model_task="split_token",
+            depth_only=True,
             noise_time_corr=0.5,
         ),
     },
@@ -330,8 +378,8 @@ def resolve_ckpt_path(ckpt_path: str | Path) -> str:
     Accepts:
       * a local filesystem path (returned as-is once verified);
       * an HF shorthand ``hf://repo_id[/file.pt]``;
-      * a bare config name ``r75b`` / ``r69e`` / ``r76`` (looked up in
-        :data:`HF_REPOS`).
+      * a bare config name such as ``r107`` / ``r69l`` / ``r91b`` (looked up
+        in :data:`HF_REPOS`).
 
     Downloads the file from Hugging Face Hub on first use; subsequent calls
     return the cached local path.
@@ -348,7 +396,7 @@ def resolve_ckpt_path(ckpt_path: str | Path) -> str:
         raise FileNotFoundError(
             f"Checkpoint not found: {ckpt_path!s}. "
             f"Pass an HF shorthand (e.g. 'hf://haoz19/object-model-6layer') "
-            f"or a config name ('r75b' / 'r69e' / 'r76') to download "
+            f"or a config name ({', '.join(sorted(HF_REPOS))}) to download "
             f"the released weights from Hugging Face Hub instead."
         )
     return str(p)

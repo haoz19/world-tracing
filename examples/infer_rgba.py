@@ -8,13 +8,13 @@ Usage
     # default: 4-seed sweep (seeds 42,43,44,45), spread along +X in one .rrd
     python examples/infer_rgba.py \
         --image examples/test_images/object/obj014_leather_briefcase.png \
-        --ckpt  hf://haoz19/object-model-6layer \
+        --ckpt  r107 \
         --out   /tmp/wt_demo.rrd
 
     # single deterministic seed (fastest path)
     python examples/infer_rgba.py \
         --image examples/test_images/object/obj014_leather_briefcase.png \
-        --ckpt  hf://haoz19/object-model-6layer \
+        --ckpt  r107 \
         --seed  7 \
         --out   /tmp/wt_demo.rrd
 
@@ -24,11 +24,11 @@ click in your file manager once the ``rerun-sdk`` viewer is installed).
 Hand-picked object samples live under ``examples/test_images/object/``;
 see ``examples/test_images/README.md`` for the full list and provenance.
 
-The example targets the ``r75b`` config -- the object model.  Pass
-``--config r69l`` or ``--config r76`` for the scene / dynamic models.
-``--ckpt`` accepts a bare config name (``r75b`` / ``r69l`` / ``r76``)
-which downloads the released weights from Hugging Face Hub, an explicit
-``hf://owner/repo`` URI, or a local checkpoint path.
+The example targets the ``r107`` config -- the object model (pass
+``--config r75b --ckpt r75b`` for the previous one).  ``--ckpt`` accepts a
+bare config name (``r107`` / ``r75b`` / ...) which downloads the released
+weights from Hugging Face Hub, an explicit ``hf://owner/repo`` URI, or a
+local checkpoint path.
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ import numpy as np
 import torch
 
 from wt import inference_diffusion, solve_intrinsics_from_xyz
-from wt.checkpoint import build_model_and_load_ckpt
-from wt.cli import add_common_args, parse_bg_color, resolve_seeds
+from wt.checkpoint import DEFAULT_CONFIGS, build_model_and_load_ckpt
+from wt.cli import add_common_args, resolve_bg_color, resolve_seeds
 from wt.data import load_rgba_image, preprocess_rgba_for_model
 from wt.inference import _bypass_activation_checkpointing
 from wt.viz import (
@@ -59,7 +59,7 @@ def main():
     p.add_argument(
         "--image", required=True, type=Path, help="Path to RGB/RGBA image"
     )
-    add_common_args(p, default_out="infer_rgba.rrd")
+    add_common_args(p, default_out="infer_rgba.rrd", default_config=DEFAULT_CONFIGS["object"])
     args = p.parse_args()
 
     seeds = resolve_seeds(args)
@@ -80,7 +80,7 @@ def main():
 
     rgba = load_rgba_image(args.image, auto_alpha=not args.no_auto_alpha)
     print(f"[wt] input image: {rgba.shape}")
-    bg_color = parse_bg_color(args.bg_color)
+    bg_color = resolve_bg_color(args, cfg)
 
     rgb_t, mask_t, intr_t = preprocess_rgba_for_model(
         rgba,

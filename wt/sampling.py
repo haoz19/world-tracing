@@ -9,7 +9,9 @@ subset of that wrapper is actually exercised:
 * Euler ODE sampler over the predicted velocity ``v_t = model(x_t, t)["v_t"]``
 
 This module reimplements just that path, with no VAE / no
-masked-layer-norm / no train-mode helpers.
+masked-layer-norm / no train-mode helpers.  :func:`denoise_geometry_shifted`
+is the sampler of configs with a ``time_shift`` (``r107``): the same Euler
+steps on a shifted grid, written in x0 form.
 
 Reference math (flow matching, ICLR'23):
     x_t = (1 - t) * x_0 + t * eps,    t ∈ [0, 1]
@@ -102,3 +104,34 @@ def denoise_geometry(
     if return_all_steps:
         return x_t_all  # type: ignore[return-value]
     return x_0
+
+
+@torch.no_grad()
+def denoise_geometry_shifted(
+    model: nn.Module,
+    x_t: Float[Tensor, "b c t h w"],
+    conditioning: dict[str, Tensor],
+    iterations: int = 20,
+    time_shift: float = 1.0,
+) -> Float[Tensor, "b t h w c"]:
+    """Euler sampler on the shifted grid ``t' = s t / (1 + (s - 1) t)``.
+
+    ``s < 1`` puts more steps near ``t = 0``.  The update is written in x0 form,
+    ``x0 = x_t - max(t, T_MIN_CLAMP) v`` and ``x_next = x0 + (t_next / t)(x_t - x0)``,
+    so steps below the model's timestep clamp stay exact.  Same arguments and
+    return value as :func:`denoise_geometry`; reproduces the training-code
+    sampler of the ``r107`` checkpoint.
+    """
+    from wt._core.arch.models import config as model_config
+
+    batch_size, channels, nview, height, width = x_t.shape
+    x = x_t.permute(0, 2, 3, 4, 1).reshape(batch_size, nview * height * width, channels)
+    ts = torch.linspace(1.0, 0.0, iterations + 1, device=x.device)
+    ts = time_shift * ts / (1.0 + (time_shift - 1.0) * ts)
+    x0 = x
+    for i in range(iterations):
+        t, t_next = float(ts[i]), float(ts[i + 1])
+        v = model(x, torch.full((batch_size,), t, device=x.device), conditioning)["v_t"]
+        x0 = x - max(t, model_config.T_MIN_CLAMP) * v
+        x = x0 + (t_next / t) * (x - x0)
+    return x0.reshape(batch_size, nview, height, width, channels)
