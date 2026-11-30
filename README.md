@@ -61,7 +61,29 @@ behind it, giving a richer 3D scaffold than a single mono-depth map.
 
 This is the inference-only release.
 
-> 🆕 **Update (2026-09-23): new object and dynamic checkpoints.** The
+## What's new (2026-12)
+
+* **New dynamic model `r91b`** ([`haoz19/dynamic-model-24frame`](https://huggingface.co/haoz19/dynamic-model-24frame)),
+  now the default.  Same architecture as `r76`, trained at 504 × 504 on
+  24-frame clips (instead of 336 × 336, 16 frames); it produced the dynamic
+  results of our new demo.  `r76` is superseded but still works
+  (`--config r76 --ckpt r76`).
+* **New object model `r107`** ([`haoz19/object-model-r107`](https://huggingface.co/haoz19/object-model-r107)),
+  now the default; it produced the object results of our new demo.  Same
+  architecture as `r75b`, trained on objects and scenes together.  It
+  predicts relative-scale XYZ and samples on a shifted step grid with objects
+  composited on black; the `r107` config sets all of this.  The scene model
+  is unchanged (`r69l`).
+* **Long videos**: [`examples/infer_long_video.py`](#4-long-video-r91b) runs
+  the dynamic model on videos of any length (overlapping 24-frame windows,
+  stitched into one sequence) and writes a `.rrd` plus a `geometry.npz`.
+* **Reproduce**: `python examples/check_reproduction.py` (dynamic) and
+  `--config r107` (object) compare your install against our reference outputs.
+
+Update the code together with the weights (`git pull`): the new configs need
+the updated sampler.
+
+> **Update (2026-09-23): new object and dynamic checkpoints.** The
 > released **object** ([`haoz19/object-model-6layer`](https://huggingface.co/haoz19/object-model-6layer))
 > and **dynamic** ([`haoz19/dynamic-model-16frame`](https://huggingface.co/haoz19/dynamic-model-16frame))
 > checkpoints have been updated with stronger models. Run `git pull` and
@@ -80,10 +102,12 @@ The released checkpoints are hosted on **Hugging Face Hub**:
 
 | config name | task | image size | params | Hugging Face repo |
 | --- | --- | --- | --- | --- |
-| `r75b` | object | 504 × 504 | 1.7 B | [`haoz19/object-model-6layer`](https://huggingface.co/haoz19/object-model-6layer) (updated 2026-09-23) |
-| `r69l` | scene | 840 × 840 | 1.5 B | [`haoz19/scene-model-6layer-840`](https://huggingface.co/haoz19/scene-model-6layer-840) |
+| `r107` | object (default) | 504 × 504 | 1.7 B | [`haoz19/object-model-r107`](https://huggingface.co/haoz19/object-model-r107) (new 2026-12) |
+| `r75b` | object (previous) | 504 × 504 | 1.7 B | [`haoz19/object-model-6layer`](https://huggingface.co/haoz19/object-model-6layer) (updated 2026-09-23) |
+| `r69l` | scene (default) | 840 × 840 | 1.5 B | [`haoz19/scene-model-6layer-840`](https://huggingface.co/haoz19/scene-model-6layer-840) |
 | `r69e` | scene (paper WT-S, Table 2) | 504 × 504 | 1.5 B | [`haoz19/scene-model-6layer`](https://huggingface.co/haoz19/scene-model-6layer) (updated 2026-10-30) |
-| `r76`  | dynamic object (16 frames) | 336 × 336 | 2.1 B | [`haoz19/dynamic-model-16frame`](https://huggingface.co/haoz19/dynamic-model-16frame) (updated 2026-09-23) |
+| `r91b` | dynamic object (24 frames, default) | 504 × 504 | 2.1 B | [`haoz19/dynamic-model-24frame`](https://huggingface.co/haoz19/dynamic-model-24frame) (new 2026-12) |
+| `r76`  | dynamic object (16 frames; superseded by `r91b`) | 336 × 336 | 2.1 B | [`haoz19/dynamic-model-16frame`](https://huggingface.co/haoz19/dynamic-model-16frame) (updated 2026-09-23) |
 
 > **Scene model — `r69l` (840 × 840).** The released scene model is the
 > high-resolution `r69l` checkpoint
@@ -99,7 +123,7 @@ The released checkpoints are hosted on **Hugging Face Hub**:
 > reproduce or compare against the 3D-FRONT numbers of Table 2 — see
 > [`benchmarks/3dfront`](benchmarks/3dfront).
 
-Pass `--ckpt <config-name>` (e.g. `--ckpt r75b`) and `wt` will fetch the
+Pass `--ckpt <config-name>` (e.g. `--ckpt r107`) and `wt` will fetch the
 weights from the Hub on first use and cache them under
 `~/.cache/huggingface/`.  You can also pass an `hf://` URI or a local
 `.pt` path -- see [the checkpoint section](#checkpoint-handling) below.
@@ -146,13 +170,13 @@ heuristic and a warning.
 > side-by-side along ``+X`` so you can pick the best.  Pass ``--seed N``
 > to run a single deterministic seed instead.
 
-### 1. Single RGBA / RGB object image (`r75b`)
+### 1. Single RGBA / RGB object image (`r107`)
 
 ```bash
 python examples/infer_rgba.py \
     --image  examples/test_images/object/obj014_leather_briefcase.png \
-    --ckpt   r75b \
-    --config r75b \
+    --ckpt   r107 \
+    --config r107 \
     --out    /tmp/wt_obj014.rrd
 
 rerun /tmp/wt_obj014.rrd
@@ -185,48 +209,80 @@ tool you like — e.g. running the same `wt.data.segment_foreground`
 on the **inverted** image, or your favourite ADE20K segmenter outside
 the pipeline) before feeding the result into `infer_scene.py`.
 
-### 3. Dynamic clip (`r76`)
+### 3. Dynamic clip (`r91b`)
 
 ```bash
-# davis__camel/ holds 16 RGBA PNG frames
+# 24 RGBA frames of DAVIS camel (frames 0, 2, ..., 46), from the reproduction set
+huggingface-cli download haoz19/dynamic-model-24frame \
+    --include "reproduce/davis/camel/frames/*" --local-dir /tmp/wt_ref
 python examples/infer_video.py \
-    --image_dir examples/test_images/dynamic/davis__camel/ \
-    --ckpt      r76 \
-    --config    r76 \
+    --image_dir /tmp/wt_ref/reproduce/davis/camel/frames \
+    --ckpt      r91b \
+    --config    r91b \
     --out       /tmp/wt_camel.rrd
 ```
 
 The resulting `.rrd` uses the `frame` timeline; scrub the slider in
 Rerun to animate the predicted point cloud over time.  All frames share
 a single crop so the temporal-attention blocks can establish per-pixel
-correspondences.
+correspondences.  `--npz out.npz` also saves the geometry (see
+[the long-video section](#4-long-video-r91b) for the keys).
 
-The model was trained on **16-frame clips** (frame stride 1-3) of
-**RGBA frames**, and expects the same at inference:
+`r91b` was trained on **24-frame clips** (frame stride 1-3) of **RGBA
+frames** (`r76`: 16 frames), and expects the same at inference:
 
-* For a longer sequence, pick 16 frames with ``--frame_indices``, e.g.
-  ``--frame_indices "0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30"``
-  (this is how our DAVIS results are produced).  Without it every frame
-  in the folder is used as one clip.
+* For a clip, pick 24 frames with ``--frame_indices``, e.g. every 2nd frame
+  ``--frame_indices "$(seq -s, 0 2 46)"`` (this is how our DAVIS results are
+  produced).  Without it every frame in the folder is used as one clip.
+  For longer videos use [`infer_long_video.py`](#4-long-video-r91b).
 * The alpha channel is the object mask the model conditions on.  Supply
   RGBA frames with accurate masks (e.g. the DAVIS annotations); RGB-only
   frames fall back to per-frame automatic matting, which is noticeably
   worse.
+* The 16-frame clips in `examples/test_images/dynamic/` were made for
+  `r76`: run them with `--config r76 --ckpt r76`.
 
 To confirm that your setup reproduces our results, run
 
 ```bash
-python examples/check_reproduction.py
+python examples/check_reproduction.py                  # r91b, DAVIS clips
+python examples/check_reproduction.py --config r107    # object model
 ```
 
-It downloads five DAVIS clips prepared exactly like our evaluation inputs
-together with our outputs for them (from
-[`haoz19/dynamic-model-16frame/reproduce/davis`](https://huggingface.co/haoz19/dynamic-model-16frame/tree/main/reproduce/davis)),
-runs them through your install with seeds 42-45 and prints the per-clip
+It downloads reference inputs prepared exactly like ours (five DAVIS clips
+with ground-truth masks, or five object images) together with our outputs
+for them (from the `reproduce/` folder of
+[`haoz19/dynamic-model-24frame`](https://huggingface.co/haoz19/dynamic-model-24frame/tree/main/reproduce/davis)
+or [`haoz19/object-model-r107`](https://huggingface.co/haoz19/object-model-r107/tree/main/reproduce/objects)),
+runs them through your install with seeds 42-45 and prints the per-sample
 depth difference with a PASS / FAIL verdict (`--seeds 42` for a quick
-check).
+check; `--config r76` checks the previous dynamic model).
 
-### 4. Choosing a different seed
+### 4. Long video (`r91b`)
+
+```bash
+python examples/infer_long_video.py \
+    --image_dir path/to/rgba_frames/ \
+    --ckpt      r91b \
+    --out       /tmp/wt_long.rrd \
+    --npz       /tmp/wt_long_geometry.npz
+```
+
+The video (RGBA frames, any length of at least 24 frames) is covered by
+24-frame windows at stride 16 that share one crop.  Each frame gets the same
+initial noise in every window that contains it and is taken from the window
+in which it is most central.  Each window's scale is aligned to the previous
+window on their shared frames, every frame is mapped to the camera
+intrinsics of frame 0 (`--no-ray-gauge` keeps each frame's own) and the
+masks are cleaned of edge flyers (`--no-cleanup`).  See
+[`wt/long_video.py`](wt/long_video.py).
+
+`geometry.npz` holds `xyz [N, L, H, W, 3]` (per-frame camera coordinates, 0
+outside the mask), `mask [N, L, H, W]`, `rgb [N, H, W, 3]` (the model input),
+`K [N, 3, 3]`, `timestamps [N]` (seconds, `--fps`, default 24), `frame_names`
+and the window bookkeeping (`window_starts`, `owner_window`, `window_scale`).
+
+### 5. Choosing a different seed
 
 The default 4-seed sweep emits all four samples in a single ``.rrd``,
 spread along ``+X``.  To run a single deterministic seed, pass
@@ -235,7 +291,7 @@ spread along ``+X``.  To run a single deterministic seed, pass
 ```bash
 python examples/infer_rgba.py \
     --image  examples/test_images/object/obj063_trex_dinosaur.png \
-    --ckpt   r75b \
+    --ckpt   r107 \
     --seed   7 \
     --out    /tmp/wt_obj063_seed7.rrd
 ```
@@ -245,7 +301,7 @@ base seed 42 (combine with ``--seed N`` to shift the base: ``--seed 100
 --num-seeds 4`` runs ``100, 101, 102, 103``).  ``--num-seeds 1`` is the
 fastest single-sample mode.
 
-### 5. Textured mesh export (image → GLB)
+### 6. Textured mesh export (image → GLB)
 
 Chains the released multilayer-geometry model with the public
 [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) image-to-3D
@@ -286,7 +342,7 @@ in Rerun.
 
 `--ckpt` accepts any of:
 
-1. **Bare config name** (`--ckpt r75b`) — fetched from the default Hugging
+1. **Bare config name** (`--ckpt r107`) — fetched from the default Hugging
    Face repo for that config (see the table at the top).
 2. **HF shorthand** (`--ckpt hf://haoz19/object-model-6layer`) — uses
    `model.pt` from the given repo.  Add a file path for a non-default
@@ -306,7 +362,7 @@ The released models predict **per-layer geometry only**:
 
 | name | shape | meaning |
 | --- | --- | --- |
-| `xyz_pred` | ``[B, L, H, W, 3]`` | Per-layer XYZ in camera space (metric units for `r75b` / `r76`; relative scale for `r69l` median-log) |
+| `xyz_pred` | ``[B, L, H, W, 3]`` | Per-layer XYZ in camera space (metric units for `r75b` / `r91b` / `r76`; relative scale for the median-log models `r107` / `r69l`) |
 
 The per-layer validity mask is taken from the input alpha (the model's
 output is unmasked geometry over the full grid); per-pixel colour is
@@ -325,12 +381,12 @@ the validity mask.  If your input has a coloured background, the encoder
 will treat it as valid content and the model will produce "ghost"
 geometry over it.
 
-`preprocess_rgba_for_model` therefore overwrites the background (alpha ≤
-127) region with a fixed RGB triple before the resize.  The default is
-black ``(0, 0, 0)``, which matches the training-set renders (Objaverse +
-composite scenes) and the `bg_randomize` augmentation that ran during
-training.  Pass ``--bg-color none`` to keep the raw RGB (only useful for
-scene mode or explicit ablations).
+`preprocess_rgba_for_model` therefore composites the input onto a fixed
+background colour (alpha-blended) before the resize.  The examples use the
+background each config was trained with: black ``(0, 0, 0)`` for `r107`,
+mid-gray ``(128, 128, 128)`` for `r75b` / `r91b` / `r76`.  Override with
+``--bg-color R,G,B``, or pass ``--bg-color none`` to keep the raw RGB (only
+useful for scene mode or explicit ablations).
 
 ## Package layout
 
@@ -344,6 +400,7 @@ wt/                       ← installable Python package
 ├── intrinsics.py         ← Solve K from predicted XYZ (replaces MoGe at inference)
 ├── checkpoint.py         ← Released model configs + checkpoint loader + HF Hub resolver
 ├── postproc.py           ← Optional point-cloud cleanup (edge-flyer filter for dynamic outputs)
+├── long_video.py         ← Long-video windows: shared noise, scale alignment, ray gauge
 ├── cli.py                ← Shared CLI helpers
 ├── textured_mesh/        ← TRELLIS.2 bridge: ours_v4 voxelisation + stage-2/3 driver
 │   ├── canon.py          ← Camera ↔ TRELLIS canonical-frame transform
@@ -352,9 +409,11 @@ wt/                       ← installable Python package
 └── _core/                ← Vendored deps (Wan2.1 layer init, MoGe backbone, ...)
 
 examples/
-├── infer_rgba.py         ← Single RGBA image (object model; 4-seed sweep by default)
+├── infer_rgba.py         ← Single RGBA image (r107; 4-seed sweep by default)
 ├── infer_scene.py        ← Single scene RGB (r69l; 4-seed sweep by default)
-├── infer_video.py        ← Dynamic clip (r76; 4-seed sweep by default)
+├── infer_video.py        ← Dynamic clip (r91b; 4-seed sweep by default)
+├── infer_long_video.py   ← Dynamic model on a video of any length (r91b; one seed)
+├── check_reproduction.py ← Compare your install against our reference outputs
 └── infer_textured_mesh.py ← Image → multilayer geometry → TRELLIS.2 stages 2+3 → textured GLB (4-seed sweep by default)
 
 benchmarks/
@@ -367,11 +426,14 @@ Tested on a single NVIDIA A100 / H100 (80 GB) with bfloat16 autocast.
 
 | Config | Image size | Inference time (20 steps) |
 | --- | --- | --- |
+| `r107`  | 504 × 504           | ~8 s / image |
 | `r75b`  | 504 × 504           | ~13 s / image |
 | `r69l`  | 840 × 840           | ~17 s / image |
+| `r91b`  | 504 × 504 × 24 frames | ~2 min / clip (long videos: per 24-frame window, stride 16) |
 | `r76`   | 336 × 336 × 16 frames | ~35 s / clip  |
 
-The default 4-seed sweep is therefore ~4× the single-seed numbers above.
+`r91b` peaks at ~44 GB of GPU memory per 24-frame window.  The default
+4-seed sweep is ~4× the single-seed numbers above.
 Smaller GPUs work with reduced ``--num-steps`` or by sampling at a
 smaller resolution.
 
