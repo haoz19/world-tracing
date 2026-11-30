@@ -24,7 +24,8 @@ Usage
     python examples/check_reproduction.py --config r107
 
 How to read the result: the same code and weights reproduce the reference up
-to GPU floating-point noise (well below ``PASS_REL_DIFF``).  Anything that
+to GPU floating-point noise (well below ``PASS_REL_DIFF``; the newer models
+vary less between seeds, hence their tighter threshold).  Anything that
 changes the sampling -- outdated code or weights, a different noise prior,
 different preprocessing -- gives a different sample, which differs from the
 reference about as much as another seed does (the per-clip "seed gap" printed
@@ -54,7 +55,7 @@ from wt.data import (
 from wt.inference import _bypass_activation_checkpointing
 
 REF_SUBDIR = {"r91b": "reproduce/davis", "r76": "reproduce/davis", "r107": "reproduce/objects"}
-PASS_REL_DIFF = 0.01
+PASS_REL_DIFF = {"r76": 0.01, "r91b": 0.002, "r107": 0.002}
 
 
 def fetch_reference(config: str, ref: str | None) -> Path:
@@ -210,7 +211,8 @@ def main():
             iou = float((mask[i] & rm).sum() / max((mask[i] | rm).sum(), 1))
             l0 = rel_depth_diff(depth[i], mask[i], rd, rm, layer=0)
             all_layers = rel_depth_diff(depth[i], mask[i], rd, rm)
-            passed = l0 < PASS_REL_DIFF and all_layers < PASS_REL_DIFF and iou > 0.999
+            tol = PASS_REL_DIFF[args.config]
+            passed = l0 < tol and all_layers < tol and iou > 0.999
             ok &= passed
             results.append(
                 dict(
